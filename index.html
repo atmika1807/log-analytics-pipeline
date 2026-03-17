@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Log Analytics Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --surface2: #1c2128;
+    --border: rgba(255,255,255,0.08);
+    --text: #e6edf3;
+    --muted: #7d8590;
+    --accent: #58a6ff;
+    --green: #3fb950;
+    --yellow: #d29922;
+    --red: #f85149;
+    --purple: #bc8cff;
+    --teal: #39d353;
+    --font: -apple-system, 'Segoe UI', monospace;
+    --mono: 'SF Mono', 'Fira Code', monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font); font-size: 13px; min-height: 100vh; }
+
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 24px; border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .logo { font-weight: 700; font-size: 15px; letter-spacing: -.3px; }
+  .logo span { color: var(--accent); }
+  .status-bar { display: flex; align-items: center; gap: 16px; }
+  .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{ box-shadow: 0 0 0 0 rgba(63,185,80,.4); } 50%{ box-shadow: 0 0 0 5px rgba(63,185,80,0); } }
+  .badge { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+  main { padding: 20px 24px; max-width: 1300px; margin: 0 auto; }
+
+  .metrics-row { display: grid; grid-template-columns: repeat(4,1fr); gap: 12px; margin-bottom: 20px; }
+  .metric {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 16px;
+  }
+  .metric-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; margin-bottom: 8px; }
+  .metric-value { font-size: 28px; font-weight: 600; font-family: var(--mono); line-height: 1; }
+  .metric-delta { font-size: 11px; margin-top: 6px; color: var(--muted); }
+  .metric-delta.up { color: var(--green); }
+  .metric-delta.down { color: var(--red); }
+
+  .charts-row { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 20px; }
+  .bottom-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 16px;
+  }
+  .card-title { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; margin-bottom: 14px; }
+
+  .log-stream { height: 220px; overflow-y: auto; font-family: var(--mono); font-size: 11px; }
+  .log-stream::-webkit-scrollbar { width: 4px; }
+  .log-stream::-webkit-scrollbar-track { background: transparent; }
+  .log-stream::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  .log-entry { padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.03); display: grid; grid-template-columns: 60px 60px 110px 1fr; gap: 8px; align-items: center; }
+  .log-entry:hover { background: rgba(255,255,255,.02); }
+  .level-badge { font-size: 10px; padding: 1px 5px; border-radius: 3px; text-align: center; font-weight: 600; }
+  .level-INFO    { background: rgba(88,166,255,.15); color: var(--accent); }
+  .level-DEBUG   { background: rgba(125,133,144,.15); color: var(--muted); }
+  .level-WARNING { background: rgba(210,153,34,.15); color: var(--yellow); }
+  .level-ERROR   { background: rgba(248,81,73,.15); color: var(--red); }
+  .level-CRITICAL{ background: rgba(248,81,73,.3); color: #ff6b6b; }
+  .log-time { color: var(--muted); font-size: 10px; }
+  .log-service { color: var(--purple); }
+  .log-msg { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .service-table { width: 100%; border-collapse: collapse; }
+  .service-table th { color: var(--muted); font-size: 11px; font-weight: 500; text-align: left; padding: 0 0 8px; border-bottom: 1px solid var(--border); }
+  .service-table td { padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.03); font-size: 12px; }
+  .service-table td:last-child { text-align: right; }
+  .bar-wrap { background: rgba(255,255,255,.06); border-radius: 2px; height: 4px; width: 100px; display: inline-block; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 2px; background: var(--accent); transition: width .8s; }
+
+  canvas { display: block; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">Log<span>Analytics</span></div>
+  <div class="status-bar">
+    <div class="pulse"></div>
+    <span class="badge">LIVE</span>
+    <span class="badge" id="ts">—</span>
+    <span class="badge" style="color:var(--green)" id="kafka-status">● Kafka connected</span>
+    <span class="badge" style="color:var(--green)" id="db-status">● PostgreSQL connected</span>
+    <span class="badge" style="color:var(--accent)" id="dag-status">↻ DAG running</span>
+  </div>
+</header>
+
+<main>
+  <!-- Metric cards -->
+  <div class="metrics-row">
+    <div class="metric">
+      <div class="metric-label">Events / sec</div>
+      <div class="metric-value" id="m-eps">—</div>
+      <div class="metric-delta up" id="m-eps-d">↑ calculating...</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Error rate</div>
+      <div class="metric-value" id="m-err">—</div>
+      <div class="metric-delta" id="m-err-d">last 5 min</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">P95 latency</div>
+      <div class="metric-value" id="m-p95">—</div>
+      <div class="metric-delta" id="m-p95-d">milliseconds</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Total ingested</div>
+      <div class="metric-value" id="m-total">—</div>
+      <div class="metric-delta up" id="m-total-d">this session</div>
+    </div>
+  </div>
+
+  <!-- Charts row -->
+  <div class="charts-row">
+    <div class="card">
+      <div class="card-title">Event volume — last 60 seconds</div>
+      <canvas id="volume-chart" height="130"></canvas>
+    </div>
+    <div class="card">
+      <div class="card-title">Log level distribution</div>
+      <canvas id="level-chart" height="130"></canvas>
+    </div>
+  </div>
+
+  <!-- Bottom row -->
+  <div class="bottom-row">
+    <div class="card">
+      <div class="card-title">Live log stream</div>
+      <div class="log-stream" id="log-stream"></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Error rate by service</div>
+      <table class="service-table" id="service-table">
+        <thead>
+          <tr>
+            <th>Service</th>
+            <th>Errors</th>
+            <th>Rate</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="service-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+
+<script>
+// ── Simulation state ──────────────────────────────────────────────────────────
+const SERVICES = ["auth-service","payment-service","user-api","search-service","mailer"];
+const LEVELS   = ["INFO","INFO","INFO","INFO","DEBUG","WARNING","ERROR","CRITICAL"];
+const PATHS    = ["/api/users","/api/orders","/api/search","/api/auth/login"];
+
+let totalIngested = 0;
+let sessionStart  = Date.now();
+
+// Circular buffer: 60 seconds of per-second counts
+const WINDOW = 60;
+let volumeData = Array(WINDOW).fill(0);
+let volumeLabels = Array.from({length: WINDOW}, (_,i) => `-${WINDOW-i}s`);
+
+// Level counters (rolling)
+let levelCounts = { INFO:0, DEBUG:0, WARNING:0, ERROR:0, CRITICAL:0 };
+
+// Service error tracking
+let serviceErrors = {};
+let serviceTotals = {};
+SERVICES.forEach(s => { serviceErrors[s] = 0; serviceTotals[s] = 0; });
+
+// ── Chart: Volume ─────────────────────────────────────────────────────────────
+const volCtx = document.getElementById("volume-chart").getContext("2d");
+const volChart = new Chart(volCtx, {
+  type: "line",
+  data: {
+    labels: volumeLabels,
+    datasets: [{
+      data: volumeData,
+      borderColor: "#58a6ff",
+      backgroundColor: "rgba(88,166,255,0.08)",
+      fill: true,
+      tension: 0.4,
+      pointRadius: 0,
+      borderWidth: 1.5,
+    }]
+  },
+  options: {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    plugins: { legend: { display: false }, tooltip: { enabled: false } },
+    scales: {
+      x: { ticks: { color: "#7d8590", font: { size: 10 }, maxTicksLimit: 8 },
+           grid: { color: "rgba(255,255,255,.04)" } },
+      y: { ticks: { color: "#7d8590", font: { size: 10 }, maxTicksLimit: 5 },
+           grid: { color: "rgba(255,255,255,.04)" }, beginAtZero: true },
+    }
+  }
+});
+
+// ── Chart: Level Donut ────────────────────────────────────────────────────────
+const lvlCtx = document.getElementById("level-chart").getContext("2d");
+const lvlChart = new Chart(lvlCtx, {
+  type: "doughnut",
+  data: {
+    labels: ["INFO","DEBUG","WARNING","ERROR","CRITICAL"],
+    datasets: [{
+      data: [1,1,1,1,1],
+      backgroundColor: ["#58a6ff","#7d8590","#d29922","#f85149","#ff4444"],
+      borderWidth: 0,
+      hoverOffset: 4,
+    }]
+  },
+  options: {
+    responsive: true, maintainAspectRatio: false, animation: { duration: 400 },
+    plugins: {
+      legend: {
+        position: "right",
+        labels: { color: "#7d8590", font: { size: 11 }, padding: 10, boxWidth: 10 }
+      }
+    },
+    cutout: "70%",
+  }
+});
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function rand(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
+function pick(arr) { return arr[rand(0, arr.length - 1)]; }
+function now() { return new Date().toLocaleTimeString("en-US", { hour12: false }); }
+function fmt(n) { return n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e3 ? (n/1e3).toFixed(1)+"K" : n.toString(); }
+
+function makeEvent() {
+  const level = pick(LEVELS);
+  const service = pick(SERVICES);
+  return {
+    level, service,
+    path: pick(PATHS),
+    status: pick([200,200,201,400,401,404,500,503]),
+    latency: level === "ERROR" ? rand(2000,8000) : rand(5,800),
+    msg: level === "ERROR"
+      ? "Unhandled exception: connection timeout"
+      : level === "WARNING"
+      ? "Response latency exceeded threshold"
+      : "Request processed successfully",
+  };
+}
+
+// ── Log stream ────────────────────────────────────────────────────────────────
+const stream = document.getElementById("log-stream");
+function appendLog(ev) {
+  const row = document.createElement("div");
+  row.className = "log-entry";
+  row.innerHTML = `
+    <span class="log-time">${now()}</span>
+    <span class="level-badge level-${ev.level}">${ev.level}</span>
+    <span class="log-service">${ev.service}</span>
+    <span class="log-msg">${ev.msg} (${ev.latency}ms)</span>
+  `;
+  stream.prepend(row);
+  // Keep only 80 rows
+  while (stream.children.length > 80) stream.removeChild(stream.lastChild);
+}
+
+// ── Service table ─────────────────────────────────────────────────────────────
+function updateServiceTable() {
+  const tbody = document.getElementById("service-tbody");
+  const maxErrors = Math.max(1, ...Object.values(serviceErrors));
+  const rows = SERVICES.map(s => {
+    const errRate = serviceTotals[s] > 0 ? (serviceErrors[s]/serviceTotals[s]*100) : 0;
+    const barWidth = Math.round(serviceErrors[s]/maxErrors*100);
+    const rateColor = errRate > 5 ? "var(--red)" : errRate > 2 ? "var(--yellow)" : "var(--green)";
+    return `<tr>
+      <td style="color:var(--purple)">${s}</td>
+      <td style="font-family:var(--mono)">${serviceErrors[s]}</td>
+      <td style="color:${rateColor};font-family:var(--mono)">${errRate.toFixed(1)}%</td>
+      <td><span class="bar-wrap"><span class="bar-fill" style="width:${barWidth}%"></span></span></td>
+    </tr>`;
+  }).join("");
+  tbody.innerHTML = rows;
+}
+
+// ── Main simulation tick ──────────────────────────────────────────────────────
+let tickCount = 0;
+let latencies = [];
+
+function tick() {
+  const batchSize = rand(6, 18); // events per tick (tick = 250ms → ~30-70 events/sec)
+  let tickErrors = 0;
+
+  for (let i = 0; i < batchSize; i++) {
+    const ev = makeEvent();
+    totalIngested++;
+    levelCounts[ev.level]++;
+    serviceTotals[ev.service]++;
+    latencies.push(ev.latency);
+    if (latencies.length > 500) latencies.shift();
+
+    if (ev.level === "ERROR" || ev.level === "CRITICAL") {
+      serviceErrors[ev.service]++;
+      tickErrors++;
+    }
+
+    if (Math.random() < 0.15) appendLog(ev); // sample ~15% to stream
+  }
+
+  // Rolling volume (push new second every 4 ticks = ~1s)
+  tickCount++;
+  if (tickCount % 4 === 0) {
+    volumeData.shift(); volumeLabels.shift();
+    volumeData.push(batchSize * 4);
+    volumeLabels.push("now");
+    volChart.data.datasets[0].data = [...volumeData];
+    volChart.update("none");
+  }
+
+  // Level chart (every 8 ticks)
+  if (tickCount % 8 === 0) {
+    const vals = Object.values(levelCounts);
+    lvlChart.data.datasets[0].data = vals;
+    lvlChart.update();
+  }
+
+  // Metrics
+  const elapsed = (Date.now() - sessionStart) / 1000;
+  const eps = Math.round(totalIngested / elapsed);
+  const totalErrors = Object.values(serviceErrors).reduce((a,b) => a+b, 0);
+  const errRate = (totalErrors / Math.max(totalIngested, 1) * 100).toFixed(1);
+
+  // P95 latency
+  const sorted = [...latencies].sort((a,b) => a-b);
+  const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
+
+  document.getElementById("m-eps").textContent = eps;
+  document.getElementById("m-eps-d").textContent = `↑ ${batchSize*4}/sec burst`;
+  document.getElementById("m-err").textContent = errRate + "%";
+  document.getElementById("m-err-d").style.color = +errRate > 5 ? "var(--red)" : "var(--green)";
+  document.getElementById("m-p95").textContent = p95 + "ms";
+  document.getElementById("m-p95-d").style.color = p95 > 1000 ? "var(--red)" : p95 > 500 ? "var(--yellow)" : "var(--green)";
+  document.getElementById("m-total").textContent = fmt(totalIngested);
+  document.getElementById("ts").textContent = now();
+
+  updateServiceTable();
+}
+
+// ── DAG status cycling ────────────────────────────────────────────────────────
+const dagStates = [
+  { text: "↻ Ingest running", color: "var(--accent)" },
+  { text: "↻ Transform running", color: "var(--accent)" },
+  { text: "↻ Validate running", color: "var(--yellow)" },
+  { text: "↻ Load running", color: "var(--accent)" },
+  { text: "✓ DAG success", color: "var(--green)" },
+];
+let dagIdx = 0;
+setInterval(() => {
+  dagIdx = (dagIdx + 1) % dagStates.length;
+  const el = document.getElementById("dag-status");
+  el.textContent = dagStates[dagIdx].text;
+  el.style.color = dagStates[dagIdx].color;
+}, 2800);
+
+// ── Start ─────────────────────────────────────────────────────────────────────
+setInterval(tick, 250);
+tick();
+</script>
+</body>
+</html>
